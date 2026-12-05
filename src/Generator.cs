@@ -28,7 +28,7 @@ public sealed class Poi
     public bool UseDoor;
     public string Kind = "";          // report only: shop/inn/gate/...
     public string Why = "";           // report only
-    public FormKey DedupeKey;         // destination location/cell
+    public string DedupeKey = "";     // destination location (or cell)
     public int DoorRank;              // lower = more likely the main entrance
 }
 
@@ -368,7 +368,7 @@ public sealed class Generator
                 return new Poi
                 {
                     Name = "Gate", Pos = stand, Door = r.FormKey, UseDoor = _opt.GatesUseDoor, Kind = "gate",
-                    Why = $"leads out to {c.DestWs.EditorID}", DedupeKey = c.DestWs.FormKey, DoorRank = rank,
+                    Why = $"leads out to {c.DestWs.EditorID}", DedupeKey = c.DestWs.FormKey.ToString(), DoorRank = rank,
                 };
             // a district/porch with its own worldspace (Gray Quarter, Dragonsreach porch, ...)
             var destName = Str(Loc(destCell.Location)?.Name);
@@ -377,7 +377,7 @@ public sealed class Generator
             return new Poi
             {
                 Name = destName, Pos = stand, Door = r.FormKey, UseDoor = false, Kind = "district",
-                Why = $"leads to worldspace {c.DestWs.EditorID} (walk to the door only)", DedupeKey = c.DestWs.FormKey, DoorRank = rank,
+                Why = $"leads to worldspace {c.DestWs.EditorID} (walk to the door only)", DedupeKey = c.DestWs.FormKey.ToString(), DoorRank = rank,
             };
         }
 
@@ -388,6 +388,19 @@ public sealed class Generator
         var (npc, job, npcNote) = PickNpc(destCell, kind, placedHere, cellName + " " + locName);
         string name = cellName != "" && (cellName.Contains(' ') || locName == "") ? cellName : locName != "" ? locName : cellName;
         if (name == "") { g.Skipped.Add($"{refId}: unnamed interior {destCell.EditorID}"); return null; }
+
+        // a locked door nobody works behind (quest gates, sealed vaults, a key-only sanctum) is no walk target.
+        // Shop and inn doors carry lock data too: their owners' packages unlock them during business hours.
+        var lk = r.Lock ?? c.DestRef.Lock;
+        if (lk != null && string.IsNullOrEmpty(npc))
+        {
+            g.Skipped.Add($"{name} {refId}: locked door, nobody works there to open it ({(int)lk.Level switch { 255 => "requires key", _ => lk.Level.ToString() }}{(lk.Key.IsNull ? "" : ", key")})");
+            return null;
+        }
+
+        // several cells under one location (a temple and a mod's baths below it): the door into the cell named like
+        // the location is the main entrance, whatever its FormID
+        if (locName != "" && !string.Equals(cellName, locName, StringComparison.OrdinalIgnoreCase)) rank += 1 << 25;
 
         bool publicFlag = destCell.Flags.HasFlag(Cell.Flag.PublicArea);
         string why;
@@ -407,7 +420,7 @@ public sealed class Generator
         return new Poi
         {
             Name = name, NpcName = npc, Pos = stand, Door = r.FormKey, UseDoor = true, Kind = kind ?? "",
-            Why = why + (npcNote != "" ? $", {npcNote}" : ""), DedupeKey = destLoc?.FormKey ?? destCell.FormKey, DoorRank = rank,
+            Why = why + (npcNote != "" ? $", {npcNote}" : ""), DedupeKey = (destLoc?.FormKey ?? destCell.FormKey).ToString(), DoorRank = rank,
         };
     }
 

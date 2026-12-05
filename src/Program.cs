@@ -105,9 +105,21 @@ public static class Program
         var poiDir = Path.Combine(outDir, Sources.PoiRelDir);
         foreach (var g in groups)
         {
+            report.AppendLine($"== {g.FileName}");
             PoiFile file;
             string mergedFrom = "";
-            if (!noMerge && src.ExistingPoiFiles.TryGetValue(g.FileName, out var existing) && !IsUnder(existing, outDir))
+            // merge into the highest-priority copy that is not this tool's own output: an earlier run in the
+            // output folder (it wins once that mod is enabled), or ESLifier's FormID-remapped copy of it.
+            // In-game edits in Overwrite are the user's and are merged.
+            string? existing = null;
+            if (!noMerge && src.ExistingPoiFiles.TryGetValue(g.FileName, out var copies))
+                foreach (var c in copies)
+                {
+                    if (IsUnder(c, outDir)) continue;
+                    if (c.Contains(@"\ESLifier Output\", StringComparison.OrdinalIgnoreCase)) { report.AppendLine($"   (ignored ESLifier's copy {c})"); continue; }
+                    existing = c; break;
+                }
+            if (existing != null)
             {
                 file = PoiFile.Read(existing);
                 mergedFrom = existing;
@@ -116,7 +128,6 @@ public static class Program
             int before = file.PoiCount;
             file.Normalize();
 
-            report.AppendLine($"== {g.FileName}");
             if (mergedFrom != "") report.AppendLine($"   merged into existing file ({before} POIs kept as they were): {mergedFrom}");
             int added = 0;
             foreach (var p in g.Pois)

@@ -12,7 +12,7 @@ public sealed class SetupSource
 {
     public required string Description { get; init; }
     public required List<PluginFile> Plugins { get; init; }
-    public required Dictionary<string, string> ExistingPoiFiles { get; init; }   // "location_X_Y.json" -> path
+    public required Dictionary<string, List<string>> ExistingPoiFiles { get; init; }   // "location_X_Y.json" -> every copy, highest priority first
     public required string GameDataFolder { get; init; }
 }
 
@@ -73,7 +73,7 @@ public static class Sources
         roots.Add(gameData);
 
         var pluginIndex = new Dictionary<string, (string path, string folder)>(StringComparer.OrdinalIgnoreCase);
-        var poiIndex = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var poiIndex = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
         foreach (var root in roots)
         {
             if (!Directory.Exists(root)) continue;
@@ -85,7 +85,7 @@ public static class Sources
             var poiDir = Path.Combine(root, PoiRelDir);
             if (Directory.Exists(poiDir))
                 foreach (var f in Directory.EnumerateFiles(poiDir, "location_*.json"))
-                    poiIndex.TryAdd(Path.GetFileName(f), f);
+                    (poiIndex.TryGetValue(Path.GetFileName(f), out var l) ? l : poiIndex[Path.GetFileName(f)] = new()).Add(f);
         }
 
         // active plugins: plugins.txt '*' lines + implicit base masters + Creation Club list
@@ -187,11 +187,11 @@ public static class Sources
         // the game loads masters (ESM flag / .esm / .esl) before regular plugins; plugins.txt order is the
         // user's order inside each class, which is what LOOT/Vortex write, so keep it.
 
-        var poi = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var poi = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
         var poiDir = Path.Combine(dataFolder, PoiRelDir);
         if (Directory.Exists(poiDir))
             foreach (var f in Directory.EnumerateFiles(poiDir, "location_*.json"))
-                poi[Path.GetFileName(f)] = f;
+                poi[Path.GetFileName(f)] = new() { f };
 
         return new SetupSource
         {

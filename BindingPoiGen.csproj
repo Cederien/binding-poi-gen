@@ -7,7 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>BindingPoiGen</AssemblyName>
     <RootNamespace>BindingPoiGen</RootNamespace>
-    <Version>0.1.0</Version>
+    <Version>0.1.1</Version>
     <InvariantGlobalization>true</InvariantGlobalization>
     <!-- single self-contained exe: users need no .NET, Python or houseCARL -->
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
