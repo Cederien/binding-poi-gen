@@ -1,0 +1,147 @@
+using System.Diagnostics;
+using System.Text;
+using Mutagen.Bethesda;
+using Mutagen.Bethesda.Installs;
+
+namespace BindingPoiGen;
+
+public static class Program
+{
+    const string Help = """
+        BindingPoiGen - generates point-of-interest files for Binding's leash walks
+        (SKSE\Plugins\StorageUtilData\bindingupdated\location_<Location>_<Worldspace>.json)
+        from YOUR load order: every shop, inn, temple, palace, guild hall... door in a town,
+        with the spot in front of the door as the walk target, plus the city gates.
+
+        Usage:
+          BindingPoiGen --mo2 "C:\Modding\MO2" [--profile "My Profile"] [options]
+              reads an MO2 instance directly from disk (MO2 does not need to be running)
+          BindingPoiGen [--data "...\Skyrim Special Edition\Data"] [--plugins "...\Plugins.txt"] [options]
+              Vortex / manual installs, or run as an MO2 executable (then MO2's virtual Data folder is used)
+
+        Options:
+          --out <folder>        output mod folder (default: .\Binding POIs - Generated)
+          --walled-cities       only Whiterun, Solitude, Windhelm, Markarth, Riften
+          --worldspaces A,B     only these worldspaces (editor IDs, e.g. WhiterunWorld,Tamriel)
+          --include-houses      also private homes
+          --include-barracks    also guard barracks
+          --gates-use-door      walking to a city gate also goes through it (default: stop at the gate)
+          --no-merge            ignore existing location files instead of merging into them
+          --merge-radius <n>    a generated POI closer than this to an existing one is skipped (default 400)
+          --verbose
+        """;
+
+    public static int Main(string[] args)
+    {
+        bool pause = args.Length == 0 && !Console.IsInputRedirected;
+        try { return Run(args); }
+        catch (UserError e) { Log.Warn(e.Message); Console.WriteLine(); Console.WriteLine(Help); return 2; }
+        catch (Exception e) { Console.WriteLine(e); return 1; }
+        finally
+        {
+            if (pause) { Console.WriteLine("\nPress Enter to close."); Console.ReadLine(); }
+        }
+    }
+
+    static int Run(string[] args)
+    {
+        string? mo2 = null, profile = null, data = null, plugins = null, outDir = null;
+        bool noMerge = false;
+        float mergeRadius = 400;
+        var opt = new GenOptions();
+        for (int i = 0; i < args.Length; i++)
+        {
+            string Next() => i + 1 < args.Length ? args[++i] : throw new UserError($"{args[i]} needs a value");
+            switch (args[i].ToLowerInvariant())
+            {
+                case "--mo2": mo2 = Next(); break;
+                case "--profile": profile = Next(); break;
+                case "--data": data = Next(); break;
+                case "--plugins": plugins = Next(); break;
+                case "--out": outDir = Next(); break;
+                case "--walled-cities":
+                    opt.WorldspaceFilter = new(StringComparer.OrdinalIgnoreCase) { "WhiterunWorld", "SolitudeWorld", "WindhelmWorld", "MarkarthWorld", "RiftenWorld" };
+                    break;
+                case "--worldspaces":
+                    opt.WorldspaceFilter = new(Next().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), StringComparer.OrdinalIgnoreCase);
+                    break;
+                case "--include-houses": opt.IncludeHouses = true; break;
+                case "--include-barracks": opt.IncludeBarracks = true; break;
+                case "--gates-use-door": opt.GatesUseDoor = true; break;
+                case "--no-merge": noMerge = true; break;
+                case "--merge-radius": mergeRadius = float.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--verbose": Log.Verbose = true; break;
+                case "-h": case "--help": case "/?": Console.WriteLine(Help); return 0;
+                default: throw new UserError($"unknown option {args[i]}");
+            }
+        }
+
+        SetupSource src;
+        if (mo2 != null) src = Sources.FromMo2(Path.GetFullPath(mo2), profile);
+        else
+        {
+            if (data == null)
+            {
+                if (!GameLocations.TryGetDataFolder(GameRelease.SkyrimSE, out var d))
+                    throw new UserError("Could not find Skyrim SE. Pass --data or --mo2.");
+                data = d.Path;
+            }
+            src = Sources.FromDataFolder(data, plugins);
+        }
+        outDir = Path.GetFullPath(outDir ?? "Binding POIs - Generated");
+        Log.Info(src.Description);
+
+        var sw = Stopwatch.StartNew();
+        var (lo, handles) = Loader.Load(src);
+        Log.Info($"opened {lo.Count} plugins in {sw.Elapsed.TotalSeconds:F0}s");
+
+        var groups = new Generator(lo, opt).Run();
+        Log.Info($"generation done after {sw.Elapsed.TotalSeconds:F0}s");
+
+        var report = new StringBuilder();
+        report.AppendLine($"BindingPoiGen {typeof(Program).Assembly.GetName().Version} - {DateTime.Now:yyyy-MM-dd HH:mm}");
+        report.AppendLine(src.Description);
+        report.AppendLine();
+        var poiDir = Path.Combine(outDir, Sources.PoiRelDir);
+        foreach (var g in groups)
+        {
+            PoiFile file;
+            string mergedFrom = "";
+            if (!noMerge && src.ExistingPoiFiles.TryGetValue(g.FileName, out var existing) && !IsUnder(existing, outDir))
+            {
+                file = PoiFile.Read(existing);
+                mergedFrom = existing;
+            }
+            else file = new PoiFile();
+            int before = file.PoiCount;
+            file.Normalize();
+
+            report.AppendLine($"== {g.FileName}");
+            if (mergedFrom != "") report.AppendLine($"   merged into existing file ({before} POIs kept as they were): {mergedFrom}");
+            int added = 0;
+            foreach (var p in g.Pois)
+            {
+                var covered = file.Covers(p, mergeRadius, before);
+                if (covered != null) { report.AppendLine($"   = {p.Name}: already there ({covered})"); continue; }
+                file.AddPoi(p);
+                added++;
+                report.AppendLine($"   + #{file.PoiCount - 1} {p.Name}" + (p.NpcName != "" ? $"  [npc: {p.NpcName}]" : "") +
+                                  $"  door {p.Door?.ToString() ?? "-"}{(p.UseDoor ? "" : " (not entered)")}  ({p.Pos.X:F0}, {p.Pos.Y:F0}, {p.Pos.Z:F0})  - {p.Why}");
+            }
+            foreach (var s in g.Skipped) report.AppendLine($"   - skipped {s}");
+            file.Write(Path.Combine(poiDir, g.FileName));
+            Log.Info($"  {g.FileName}: {before} existing + {added} new = {file.PoiCount} POIs");
+            report.AppendLine();
+        }
+        Directory.CreateDirectory(outDir);
+        var reportPath = Path.Combine(outDir, "BindingPoiGen_report.txt");
+        File.WriteAllText(reportPath, report.ToString(), new UTF8Encoding(false));
+        Log.Info($"wrote {groups.Count} file(s) to {poiDir}");
+        Log.Info($"report: {reportPath}");
+        foreach (var h in handles) h.Dispose();
+        return 0;
+    }
+
+    static bool IsUnder(string file, string dir) =>
+        Path.GetFullPath(file).StartsWith(Path.GetFullPath(dir).TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase);
+}
