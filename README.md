@@ -68,3 +68,7 @@ and every door that was skipped and why.
     dotnet publish -c Release -o publish
 
 (.NET 9 SDK, Mutagen 0.52.)
+
+## License
+
+MIT, see [LICENSE](LICENSE).
