@@ -40,23 +40,37 @@ Older hand-written files get the per-entry keys Binding's editor writes (`_delet
 
 ## Usage
 
-MO2 (reads the instance from disk; MO2 can be open or closed):
+### MO2, as an executable
 
-    BindingPoiGen.exe --mo2 "C:\Modding\MO2" [--profile "My Profile"] --out "C:\Modding\MO2\mods\Binding POIs - Generated"
+1. Put `BindingPoiGen.exe` anywhere outside the game folder, e.g. `<MO2>\tools\BindingPoiGen\`.
+2. In MO2: *Executables → Edit → + → Add from file*, pick the exe. *Arguments* can stay empty, or take any
+   option below (e.g. `--walled-cities`).
+3. Run it. It finds the MO2 instance and the selected profile by itself and writes the mod
+   `Binding POIs - Generated`, or, on a re-run, the enabled mod it wrote last time (it recognizes it by
+   the report file, so you can rename the mod).
+4. First run only: enable the new mod **below** BindingUpdated (so it wins).
 
-Then enable the new mod in MO2 **below** BindingUpdated (so it wins). Re-run after changing city mods.
+Needs 0.2.0 or later; older versions crash when MO2 starts them.
+
+### MO2, from a command line
+
+Reads the instance from disk; MO2 can be open or closed:
+
+    BindingPoiGen.exe --mo2 "C:\Modding\MO2" [--profile "My Profile"]
+
+It writes the same mod folder as above. Re-run after changing city mods.
 If you edited POIs in-game, those edits sit in Overwrite; they were merged into the output, so you can
 delete the Overwrite copies afterwards (or leave them — they win either way).
 
-Vortex / manual installs (or added as an MO2 executable, which uses MO2's virtual Data folder):
+### Vortex / manual installs
 
     BindingPoiGen.exe [--data "D:\Steam\steamapps\common\Skyrim Special Edition\Data"] [--plugins "%LOCALAPPDATA%\Skyrim Special Edition\Plugins.txt"]
 
-Options:
+### Options
 
 | option | |
 |---|---|
-| `--out <folder>` | output mod folder (default `.\Binding POIs - Generated`) |
+| `--out <folder>` | output mod folder. Default with MO2: the enabled mod an earlier run wrote, else `mods\Binding POIs - Generated`; otherwise `.\Binding POIs - Generated` |
 | `--walled-cities` | only Whiterun, Solitude, Windhelm, Markarth, Riften |
 | `--worldspaces A,B` | only these worldspaces (editor IDs, e.g. `Tamriel` for villages) |
 | `--include-houses` | also private homes |
@@ -64,6 +78,7 @@ Options:
 | `--gates-use-door` | walking to a gate also goes through it |
 | `--no-merge` | ignore existing files |
 | `--merge-radius <n>` | default 400 |
+| `--no-pause` | don't wait for Enter at the end (it waits when double-clicked or started by MO2) |
 
 `BindingPoiGen_report.txt` in the output folder lists every POI with the reason it was picked,
 and every door that was skipped and why.

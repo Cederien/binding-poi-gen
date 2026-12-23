@@ -14,11 +14,15 @@ public sealed class SetupSource
     public required List<PluginFile> Plugins { get; init; }
     public required Dictionary<string, List<string>> ExistingPoiFiles { get; init; }   // "location_X_Y.json" -> every copy, highest priority first
     public required string GameDataFolder { get; init; }
+    public string? DefaultOutput { get; init; }   // MO2 only: the mod folder to write when --out is not given
 }
 
 public static class Sources
 {
     public const string PoiRelDir = @"SKSE\Plugins\StorageUtilData\bindingupdated";
+
+    public const string ReportName = "BindingPoiGen_report.txt";
+    const string DefaultModName = "Binding POIs - Generated";
 
     static readonly string[] BaseMasters =
         { "Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm" };
@@ -85,7 +89,11 @@ public static class Sources
             var poiDir = Path.Combine(root, PoiRelDir);
             if (Directory.Exists(poiDir))
                 foreach (var f in Directory.EnumerateFiles(poiDir, "location_*.json"))
+                {
+                    // inside MO2's virtual file system the game's Data folder shows the mods' files again
+                    if (root == gameData && Mo2Host.IsHooked && poiIndex.ContainsKey(Path.GetFileName(f))) continue;
                     (poiIndex.TryGetValue(Path.GetFileName(f), out var l) ? l : poiIndex[Path.GetFileName(f)] = new()).Add(f);
+                }
         }
 
         // active plugins: plugins.txt '*' lines + implicit base masters + Creation Club list
@@ -127,6 +135,9 @@ public static class Sources
             Plugins = plugins,
             ExistingPoiFiles = poiIndex,
             GameDataFolder = gameData,
+            // the report marks the mod an earlier run wrote, whatever the user called it
+            DefaultOutput = enabledMods.FirstOrDefault(m => File.Exists(Path.Combine(m, ReportName)))
+                            ?? Path.Combine(modsDir, DefaultModName),
         };
     }
 
@@ -160,7 +171,7 @@ public static class Sources
         return d;
     }
 
-    // ---------------------------------------------------------------- plain Data folder (Vortex, manual, or run inside MO2's VFS)
+    // ---------------------------------------------------------------- plain Data folder (Vortex, manual)
 
     public static SetupSource FromDataFolder(string dataFolder, string? pluginsTxt)
     {

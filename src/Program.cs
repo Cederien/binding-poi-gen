@@ -16,11 +16,14 @@ public static class Program
         Usage:
           BindingPoiGen --mo2 "C:\Modding\MO2" [--profile "My Profile"] [options]
               reads an MO2 instance directly from disk (MO2 does not need to be running)
+          BindingPoiGen [options]
+              added to MO2 as an executable: finds the instance and the selected profile by itself
           BindingPoiGen [--data "...\Skyrim Special Edition\Data"] [--plugins "...\Plugins.txt"] [options]
-              Vortex / manual installs, or run as an MO2 executable (then MO2's virtual Data folder is used)
+              Vortex / manual installs
 
         Options:
-          --out <folder>        output mod folder (default: .\Binding POIs - Generated)
+          --out <folder>        output mod folder (default with MO2: the enabled mod an earlier run wrote,
+                                else mods\Binding POIs - Generated; without MO2: .\Binding POIs - Generated)
           --walled-cities       only Whiterun, Solitude, Windhelm, Markarth, Riften
           --worldspaces A,B     only these worldspaces (editor IDs, e.g. WhiterunWorld,Tamriel)
           --include-houses      also private homes
@@ -28,12 +31,15 @@ public static class Program
           --gates-use-door      walking to a city gate also goes through it (default: stop at the gate)
           --no-merge            ignore existing location files instead of merging into them
           --merge-radius <n>    a generated POI closer than this to an existing one is skipped (default 400)
+          --no-pause            do not wait for Enter at the end (it waits when double-clicked or started by MO2)
           --verbose
         """;
 
     public static int Main(string[] args)
     {
-        bool pause = args.Length == 0 && !Console.IsInputRedirected;
+        // double-clicked or started by MO2: the console window would close with the result still unread
+        bool pause = (args.Length == 0 || Mo2Host.IsHooked) && !Console.IsInputRedirected
+                     && !args.Contains("--no-pause", StringComparer.OrdinalIgnoreCase);
         try { return Run(args); }
         catch (UserError e) { Log.Warn(e.Message); Console.WriteLine(); Console.WriteLine(Help); return 2; }
         catch (Exception e) { Console.WriteLine(e); return 1; }
@@ -70,11 +76,18 @@ public static class Program
                 case "--gates-use-door": opt.GatesUseDoor = true; break;
                 case "--no-merge": noMerge = true; break;
                 case "--merge-radius": mergeRadius = float.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--no-pause": break;   // handled in Main
                 case "--verbose": Log.Verbose = true; break;
                 case "-h": case "--help": case "/?": Console.WriteLine(Help); return 0;
                 default: throw new UserError($"unknown option {args[i]}");
             }
         }
+
+        // started from MO2: read that instance from disk like --mo2 does. The virtual Data folder would only
+        // show the winning copy of each POI file, which is this tool's own output once that mod is enabled.
+        if (mo2 == null && data == null && Mo2Host.IsHooked)
+            mo2 = Mo2Host.FindInstance() ?? throw new UserError(
+                "Started from MO2, but could not tell which instance. Add --mo2 \"<instance folder>\" to the executable's arguments.");
 
         SetupSource src;
         if (mo2 != null) src = Sources.FromMo2(Path.GetFullPath(mo2), profile);
@@ -88,7 +101,7 @@ public static class Program
             }
             src = Sources.FromDataFolder(data, plugins);
         }
-        outDir = Path.GetFullPath(outDir ?? "Binding POIs - Generated");
+        outDir = Path.GetFullPath(outDir ?? src.DefaultOutput ?? "Binding POIs - Generated");
         Log.Info(src.Description);
 
         var sw = Stopwatch.StartNew();
@@ -145,10 +158,11 @@ public static class Program
             report.AppendLine();
         }
         Directory.CreateDirectory(outDir);
-        var reportPath = Path.Combine(outDir, "BindingPoiGen_report.txt");
+        var reportPath = Path.Combine(outDir, Sources.ReportName);
         File.WriteAllText(reportPath, report.ToString(), new UTF8Encoding(false));
         Log.Info($"wrote {groups.Count} file(s) to {poiDir}");
         Log.Info($"report: {reportPath}");
+        if (mo2 != null) Log.Info($"In MO2, make sure the mod '{Path.GetFileName(outDir)}' is enabled and wins over BindingUpdated.");
         foreach (var h in handles) h.Dispose();
         return 0;
     }
