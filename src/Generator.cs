@@ -29,7 +29,8 @@ public sealed class Poi
     public string Kind = "";          // report only: shop/inn/gate/...
     public string Why = "";           // report only
     public string DedupeKey = "";     // destination location (or cell)
-    public int DoorRank;              // lower = more likely the main entrance
+    public string Side = "";          // district: what to call it when it is not the main entrance
+    public long DoorRank;             // lower = more likely the main entrance
 }
 
 /// <summary>All POIs for one Binding file: location_{LocationName}_{WorldspaceName}.json</summary>
@@ -129,7 +130,11 @@ public sealed class Generator
         return scan;
     }
 
-    /// <summary>Unique NPCs placed (enabled) in the given interior cells, from the winning ACHRs.</summary>
+    static readonly FormKey CocMarker = Sk(0x000032);   // COCMarkerHeading
+    readonly Dictionary<FormKey, P3Float> _entrance = new();   // interior cell -> its COC marker
+
+    /// <summary>Unique NPCs placed (enabled) in the given interior cells, from the winning ACHRs.
+    /// Also notes each cell's COC marker: designers put it at the front entrance.</summary>
     Dictionary<FormKey, List<INpcGetter>> PlacedNpcs(HashSet<FormKey> cells)
     {
         var result = new Dictionary<FormKey, List<INpcGetter>>();
@@ -143,6 +148,8 @@ public sealed class Generator
                         foreach (var list in new[] { cell.Persistent, cell.Temporary })
                             foreach (var p in list)
                             {
+                                if (p is IPlacedObjectGetter o && o.Base.FormKey == CocMarker && o.Placement != null && seen.Add(o.FormKey) && !IsDeleted(o))
+                                    _entrance.TryAdd(cell.FormKey, o.Placement.Position);
                                 if (p is not IPlacedNpcGetter a || !seen.Add(a.FormKey)) continue;
                                 if (IsDeleted(a) || IsInitiallyDisabled(a)) continue;
                                 if (!_cache.TryResolve<INpcGetter>(a.Base.FormKey, out var npc)) continue;
@@ -160,6 +167,9 @@ public sealed class Generator
         link != null && !link.IsNull && _cache.TryResolve<ILocationGetter>(link.FormKey, out var l) ? l : null;
 
     static bool HasKeyword(ILocationGetter l, FormKey kw) => l.Keywords?.Any(k => k.FormKey == kw) ?? false;
+
+    bool HasTownKeyword(ILocationGetter l) =>
+        l.Keywords?.Any(k => _cache.TryResolve<IKeywordGetter>(k.FormKey, out var kw) && kw.EditorID != null && _opt.CityTypes.Contains(kw.EditorID)) ?? false;
 
     /// <summary>A location counts as a town if it or a parent (below hold level) carries a city/town keyword.</summary>
     bool IsTownLocation(ILocationGetter l)
@@ -256,6 +266,40 @@ public sealed class Generator
         var pos = r.Placement?.Position ?? default;
         float rz = r.Placement?.Rotation.Z ?? 0;
         return new P3Float(pos.X + MathF.Sin(rz) * dist, pos.Y + MathF.Cos(rz) * dist, pos.Z);
+    }
+
+    string DoorText(IPlacedObjectGetter r)
+    {
+        var d = _cache.TryResolve<IDoorGetter>(r.Base.FormKey, out var x) ? x : null;
+        return $"{r.EditorID} {d?.EditorID} {d?.Model?.File}";
+    }
+    static bool Has(string text, params string[] words) => words.Any(w => text.Contains(w, StringComparison.OrdinalIgnoreCase));
+
+    static string SideHint(string text) =>
+        Has(text, "sewer", "trapdoor", "grate", "hatch", "manhole", "barrel", "cellar") ? "hatch" : Has(text, "secret", "hidden") ? "hidden door" : "";
+    string SideEntranceHint(Candidate c)
+    {
+        var hint = SideHint(DoorText(c.Ref));
+        return hint != "" ? hint : Has(DoorText(c.Ref), "gate") ? "gate" : "side entrance";
+    }
+
+    /// <summary>Lower = more likely the main entrance. In this order: not a sewer/cellar/hidden door, the main gate or
+    /// else any gate (towns only; Riften's and Whiterun's main gates are locked, the guards open them), not locked, closest to the interior's COC marker, from the plugin that made the place, lowest FormID.</summary>
+    long EntranceRank(Candidate c)
+    {
+        var text = DoorText(c.Ref);
+        long rank = c.Ref.FormKey.ID;
+        if (c.Ref.FormKey.ModKey != c.DestCell.FormKey.ModKey) rank += 1L << 24;
+        if (c.DestWs != null) { rank += (Has(text, "maingate", "frontgate") ? 0L : Has(text, "gate") ? 1L : 2L) << 37; }
+        else if (_entrance.TryGetValue(c.DestCell.FormKey, out var coc))
+        {
+            // inside spot of the door, in steps of 64 units
+            var inside = c.Ref.TeleportDestination!.Position;
+            rank += (long)Math.Min(1000, (Dist(inside, coc) + Math.Abs(inside.Z - coc.Z)) / 64) << 25;
+        }
+        if ((c.Ref.Lock ?? c.DestRef.Lock) != null) rank += 1L << 36;
+        if (SideHint(text) != "") rank += 1L << 39;
+        return rank;
     }
 
     static string Compass(float dx, float dy)
@@ -357,8 +401,8 @@ public sealed class Generator
         P3Float stand = c.DestRef.TeleportDestination?.Door.FormKey == r.FormKey
             ? c.DestRef.TeleportDestination!.Position
             : InFront(r, 120);
-        // main entrance heuristic: a door from the plugin that defines the destination, lowest FormID first
-        int rank = (r.FormKey.ModKey == destCell.FormKey.ModKey ? 0 : 1 << 24) + (int)r.FormKey.ID;
+        // which of several doors is the main entrance: see EntranceRank
+        long rank = EntranceRank(c);
 
         if (c.DestWs != null)
         {
@@ -377,14 +421,17 @@ public sealed class Generator
             return new Poi
             {
                 Name = destName, Pos = stand, Door = r.FormKey, UseDoor = false, Kind = "district",
+                Side = SideEntranceHint(c),
                 Why = $"leads to worldspace {c.DestWs.EditorID} (walk to the door only)", DedupeKey = c.DestWs.FormKey.ToString(), DoorRank = rank,
             };
         }
 
         var destLoc = Loc(destCell.Location);
+        // some mods give every interior the town's own location: it does not tell which doors lead into the same house
+        bool townWide = destLoc != null && (Str(destLoc.Name) == g.LocationName || HasTownKeyword(destLoc));
         var kind = LocationKind(destLoc);
         placed.TryGetValue(destCell.FormKey, out var placedHere);
-        string cellName = Str(destCell.Name), locName = Str(destLoc?.Name);
+        string cellName = Str(destCell.Name), locName = townWide && Str(destCell.Name) != "" ? "" : Str(destLoc?.Name);
         var (npc, job, npcNote) = PickNpc(destCell, kind, placedHere, cellName + " " + locName);
         string name = cellName != "" && (cellName.Contains(' ') || locName == "") ? cellName : locName != "" ? locName : cellName;
         if (name == "") { g.Skipped.Add($"{refId}: unnamed interior {destCell.EditorID}"); return null; }
@@ -400,7 +447,7 @@ public sealed class Generator
 
         // several cells under one location (a temple and a mod's baths below it): the door into the cell named like
         // the location is the main entrance, whatever its FormID
-        if (locName != "" && !string.Equals(cellName, locName, StringComparison.OrdinalIgnoreCase)) rank += 1 << 25;
+        if (locName != "" && !string.Equals(cellName, locName, StringComparison.OrdinalIgnoreCase)) rank += 1L << 40;
 
         bool publicFlag = destCell.Flags.HasFlag(Cell.Flag.PublicArea);
         string why;
@@ -420,7 +467,7 @@ public sealed class Generator
         return new Poi
         {
             Name = name, NpcName = npc, Pos = stand, Door = r.FormKey, UseDoor = true, Kind = kind ?? "",
-            Why = why + (npcNote != "" ? $", {npcNote}" : ""), DedupeKey = (destLoc?.FormKey ?? destCell.FormKey).ToString(), DoorRank = rank,
+            Why = why + (npcNote != "" ? $", {npcNote}" : ""), DedupeKey = (townWide ? destCell.FormKey : destLoc?.FormKey ?? destCell.FormKey).ToString(), DoorRank = rank,
         };
     }
 
@@ -435,6 +482,21 @@ public sealed class Generator
         {
             var ordered = grp.OrderBy(p => p.DoorRank).ToList();
             keep.Add(ordered[0]);
+            // a walled town: its other entrances are places of their own, named so nobody takes them for the gate
+            if (ordered[0].Kind == "district")
+            {
+                var place = ordered[0].Name;
+                var entrances = new List<Poi> { ordered[0] };
+                foreach (var e in ordered.Skip(1).ToList())
+                {
+                    if (entrances.Any(k => Dist(k.Pos, e.Pos) < 1500 && Math.Abs(k.Pos.Z - e.Pos.Z) < 1000)) continue;
+                    entrances.Add(e); keep.Add(e); ordered.Remove(e);
+                    e.Why += ", further entrance";
+                }
+                float ex = entrances.Average(e => e.Pos.X), ey = entrances.Average(e => e.Pos.Y);
+                foreach (var e in entrances.Skip(1)) e.Name = $"{place} ({Compass(e.Pos.X - ex, e.Pos.Y - ey).ToLowerInvariant()} {e.Side})";
+                if (entrances.Count > 1) { ordered[0].Name = $"{place} (main entrance)"; ordered[0].Why += ", main entrance"; }
+            }
             foreach (var extra in ordered.Skip(1)) g.Skipped.Add($"{extra.Name}: extra door {extra.Door} (kept {ordered[0].Door})");
         }
         // gates: merge gate doors closer than 1500 units, then name by compass direction

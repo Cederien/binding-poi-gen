@@ -21,9 +21,12 @@ For every town/city location (location keyword `LocTypeCity`, `LocTypeTown` or `
   * name = the interior's name plus a hint for the narration: `Warmaiden's (blacksmith)`, `The Bannered Mare (inn)`
 * **City gates** — doors out to the parent worldspace, named by direction. They walk *to* the gate but
   don't go through (`--gates-use-door` changes that).
-* **Districts with their own worldspace** (Gray Quarter, Dragonsreach porch) — walk to the door only.
-* Several doors into one place: the main entrance is kept — the door into the cell named like the
-  location first (Temple of Dibella over a mod's baths below it), then the destination's own plugin, lowest FormID.
+* **Places with their own worldspace** (a walled city seen from outside, Gray Quarter, Dragonsreach porch) — walk
+  to the door only. Every entrance gets its own entry: `Solitude (main entrance)`, `Solitude (east side entrance)`.
+* Several doors into one building: only the main entrance is kept.
+* How the main entrance is picked, most important first: not a sewer, cellar or hidden door; for towns the door
+  that is a main/front gate, then any gate; not locked; for buildings the door nearest the interior's COC marker
+  (designers put it at the front door); then the place's own plugin and the lowest FormID.
 * Entries are ordered as a walking route (nearest next stop), which Binding's walk event follows.
 
 Not generated (add these in-game with Binding's POI editor): exit points for unwalled towns,
